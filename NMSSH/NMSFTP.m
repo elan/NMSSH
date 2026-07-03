@@ -77,7 +77,19 @@
 // -----------------------------------------------------------------------------
 
 - (BOOL)moveItemAtPath:(NSString *)sourcePath toPath:(NSString *)destPath {
-    return libssh2_sftp_rename(self.sftpSession, [sourcePath UTF8String], [destPath UTF8String]) == 0;
+    const char *source = [sourcePath UTF8String];
+    const char *dest = [destPath UTF8String];
+
+    // OpenSSH speaks SFTP v3, whose SSH_FXP_RENAME refuses to replace an existing
+    // target (and ignores libssh2's OVERWRITE/ATOMIC flags). If the rename fails
+    // because the destination already exists, remove it and retry so callers moving a
+    // verified *.tmp into place don't get wedged. Fresh moves still take a single rename.
+    int rc = libssh2_sftp_rename(self.sftpSession, source, dest);
+    if (rc != 0) {
+        libssh2_sftp_unlink(self.sftpSession, dest);
+        rc = libssh2_sftp_rename(self.sftpSession, source, dest);
+    }
+    return rc == 0;
 }
 
 // -----------------------------------------------------------------------------
