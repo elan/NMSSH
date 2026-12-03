@@ -2,6 +2,13 @@
 #import "NMSSH+Protected.h"
 #import "NMSSHConfig.h"
 #import "NMSSHHostConfig.h"
+#import <netinet/in.h>
+#import <netinet/tcp.h>
+
+// How long any blocking libssh2 call (handshake, auth, every SFTP read and write) may wait
+// with no progress before it fails. libssh2's own default is to wait forever, so a network
+// that silently drops packets left callers hung with no error to retry on.
+static const long kNMSSHOperationTimeoutSeconds = 60;
 
 @interface NMSSHSession ()
 @property (nonatomic, assign) LIBSSH2_AGENT *agent;
@@ -271,6 +278,15 @@
             return NO;
         }
         
+        // Have the kernel probe an idle connection (after 30s, every 10s, 3 tries), so a
+        // pooled connection whose path has died is noticed rather than trusted.
+        int keepAlive = 1, keepIdle = 30, keepInterval = 10, keepCount = 3;
+        int fd = CFSocketGetNative(_socket);
+        setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &keepAlive, sizeof(keepAlive));
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &keepIdle, sizeof(keepIdle));
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &keepInterval, sizeof(keepInterval));
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &keepCount, sizeof(keepCount));
+
         error = CFSocketConnectToAddress(_socket, address, [timeout doubleValue]);
         CFRelease(address);
 
@@ -295,8 +311,9 @@
     // Set a callback for disconnection
     libssh2_session_callback_set(self.session, LIBSSH2_CALLBACK_DISCONNECT, &disconnect_callback);
 
-    // Set blocking mode
+    // Set blocking mode, with a limit on how long any one call may block.
     libssh2_session_set_blocking(self.session, 1);
+    libssh2_session_set_timeout(self.session, kNMSSHOperationTimeoutSeconds * 1000);
 
     // Set the custom banner
     if (self.banner && libssh2_session_banner_set(self.session, [self.banner UTF8String])) {
